@@ -23,6 +23,7 @@ public sealed class OverlayForm : LayeredForm
     private const float BlockGap = 3f;
     private const float ValueGap = 7f;
     private const float ScreenMargin = 165f;
+    private const float ScreenMarginWithoutWidgets = 12f;
     private const int BlockCount = 5;
 
     private readonly System.Windows.Forms.Timer refreshTimer = new();
@@ -38,6 +39,7 @@ public sealed class OverlayForm : LayeredForm
     private IntPtr foregroundHook;
     private IntPtr taskbarHook;
     private Rectangle lastTaskbar = Rectangle.Empty;
+    private float screenMargin = ReadScreenMargin();
     private DateTime lastToggleAt = DateTime.MinValue;
     private DateTime detailsClosedAt = DateTime.MinValue;
     private CancellationTokenSource? inFlight;
@@ -56,8 +58,7 @@ public sealed class OverlayForm : LayeredForm
         // immediately. This catches what raises no event at all, and recovers if
         // explorer restarts and takes the taskbar hook with it.
         topmostTimer.Interval = 1_000;
-        topmostTimer.Tick += (_, _) => ApplyVisibility();
-
+        topmostTimer.Tick += (_, _) => ApplyVisibility(checkMargin: true);
     }
 
     public QuotaState CodexState => codexState;
@@ -152,7 +153,7 @@ public sealed class OverlayForm : LayeredForm
     /// window's real position rather than inferred, because an auto-hidden
     /// taskbar never gives the working area back.
     /// </summary>
-    private void ApplyVisibility()
+    private void ApplyVisibility(bool checkMargin = false)
     {
         var screen = Screen.PrimaryScreen ?? Screen.AllScreens[0];
         var taskbar = Native.TaskbarBounds();
@@ -172,11 +173,13 @@ public sealed class OverlayForm : LayeredForm
             return;
         }
 
-        // The taskbar location hook fires often, and measuring the content
-        // allocates, so only re-place the bar when the strip actually moved.
-        if (onScreen != lastTaskbar)
+        // Toggling Widgets leaves the taskbar bounds unchanged. Check the
+        // setting on the existing timer, not on every shell event.
+        var margin = checkMargin ? ReadScreenMargin() : screenMargin;
+        if (onScreen != lastTaskbar || margin != screenMargin)
         {
             lastTaskbar = onScreen;
+            screenMargin = margin;
             Reposition(onScreen);
         }
 
@@ -206,6 +209,25 @@ public sealed class OverlayForm : LayeredForm
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color)
         {
             OnEnvironmentChanged(sender, e);
+        }
+    }
+
+    private static float ReadScreenMargin()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return ScreenMargin;
+
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+            // A left-aligned Start button still needs the original space.
+            return key?.GetValue("TaskbarDa") is 0 && key.GetValue("TaskbarAl", 1) is 1
+                ? ScreenMarginWithoutWidgets
+                : ScreenMargin;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return ScreenMargin;
         }
     }
 
@@ -361,12 +383,12 @@ public sealed class OverlayForm : LayeredForm
         if (taskbar.Height >= size.Height && taskbar.Width > 0)
         {
             top = taskbar.Top + (taskbar.Height - size.Height) / 2;
-            left = taskbar.Left + (int)S(ScreenMargin, scale);
+            left = taskbar.Left + (int)S(screenMargin, scale);
         }
         else
         {
             top = screen.Bounds.Bottom - size.Height - (int)S(6f, scale);
-            left = screen.Bounds.Left + (int)S(ScreenMargin, scale);
+            left = screen.Bounds.Left + (int)S(screenMargin, scale);
         }
 
         Bounds = new Rectangle(left, top, size.Width, size.Height);
